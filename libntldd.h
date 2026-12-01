@@ -186,6 +186,8 @@ struct DepTreeElement
   struct ExportTableItem *exports;
   int machineType;
   int isPE32plus;
+  char **dep_names;
+  uint64_t dep_names_len;
 };
 
 #define DEPTREE_VISITED    0x00000001
@@ -203,7 +205,7 @@ typedef struct SearchPaths_t
     char** path;
 } SearchPaths;
 
-#define NTLDD_MISSING_CACHE_SIZE 16384
+#define NTLDD_DEP_CACHE_SIZE 16384
 
 typedef struct BuildTreeConfig_t
 {
@@ -216,7 +218,8 @@ typedef struct BuildTreeConfig_t
     uint64_t *stack_len;
     uint64_t *stack_size;
     SearchPaths* searchPaths;
-    const struct DepTreeElement **missing_cache;
+    const struct DepTreeElement **dep_cache;
+    int deps_only;
 } BuildTreeConfig;
 
 int BuildDepTree (BuildTreeConfig* cfg, char *name, struct DepTreeElement *root, struct DepTreeElement *self);

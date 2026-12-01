@@ -52,7 +52,7 @@ PIMAGE_NT_HEADERS RosRtlImageNtHeader(void *data)
 }
 
 BOOL WINAPI MyMapAndLoad(PCSTR pszImageName, PCSTR pszDllPath, PLOADED_IMAGE pLoadedImage,
-                       BOOL bDotDll, BOOL bReadOnly)
+                         BOOL bDotDll, BOOL bReadOnly, BOOL bSearch)
 {
     static DWORD winver = 0;
     static DWORD isWin32s = FALSE;
@@ -85,6 +85,7 @@ TryAgain:
                         NULL, OPEN_EXISTING, 0, NULL);
     if (hFile == INVALID_HANDLE_VALUE)
     {
+      if (!bSearch) goto Error;
         if (!iPathLen) {
 SearchAgain:
             iPathLen = SearchPathA(pszTestDLLPath, pszOpenImageName, bDotDll ? ".DLL" : ".EXE",
@@ -333,12 +334,11 @@ static struct DepTreeElement *FindProcessedDep (struct DepTreeElement *root, cha
 
 int BuildDepTree (BuildTreeConfig* cfg, char *name, struct DepTreeElement *root, struct DepTreeElement *self);
 
-struct DepTreeElement *ProcessDep (BuildTreeConfig* cfg, soff_entry *soffs, int soffs_len, DWORD name, struct DepTreeElement *root, struct DepTreeElement *self, int deep)
+static struct DepTreeElement *ProcessDepName (BuildTreeConfig* cfg, char *dllname, struct DepTreeElement *root, struct DepTreeElement *self, int deep)
 {
   struct DepTreeElement *child = NULL;
   int found;
   int64_t i;
-  char *dllname = (char *) MapPointer (soffs, soffs_len, name, NULL);
   if (dllname == NULL)
     return NULL;
 #if 0
@@ -380,6 +380,20 @@ struct DepTreeElement *ProcessDep (BuildTreeConfig* cfg, soff_entry *soffs, int 
     BuildDepTree (cfg, dllname, root, child);
   }
   return child;
+}
+
+struct DepTreeElement *ProcessDep (BuildTreeConfig* cfg, soff_entry *soffs, int soffs_len, DWORD name, struct DepTreeElement *root, struct DepTreeElement *self, int deep)
+{
+  return ProcessDepName (cfg, MapPointer (soffs, soffs_len, name, NULL), root, self, deep);
+}
+
+static void BuildNamedDeps (BuildTreeConfig *cfg, struct DepTreeElement *root, struct DepTreeElement *self, const struct DepTreeElement *parsed)
+{
+  int deep;
+  uint64_t index;
+  for (deep = 0; deep <= 1; deep++)
+    for (index = 0; index < parsed->dep_names_len; index++)
+      ProcessDepName (cfg, parsed->dep_names[index], root, self, deep);
 }
 
 
@@ -431,6 +445,13 @@ static void *opt_header_get_dd_entry (void *opt_header, DWORD entry_type, struct
     return &(((PIMAGE_OPTIONAL_HEADER64) opt_header)->DataDirectory[entry_type]);
 }
 
+static void AddDepName (struct DepTreeElement *self, uint64_t *size, soff_entry *soffs, int soffs_len, DWORD rva)
+{
+  char *name = MapPointer (soffs, soffs_len, rva, NULL);
+  if (name != NULL)
+    PushStack (&self->dep_names, &self->dep_names_len, size, name);
+}
+
 static void BuildDepTree32or64 (LOADED_IMAGE *img, BuildTreeConfig* cfg, struct DepTreeElement *root, struct DepTreeElement *self, soff_entry *soffs, int soffs_len)
 {
   IMAGE_DATA_DIRECTORY *idata;
@@ -440,9 +461,10 @@ static void BuildDepTree32or64 (LOADED_IMAGE *img, BuildTreeConfig* cfg, struct 
   void *ith, *oith;
   void *opt_header = &img->FileHeader->OptionalHeader;
   DWORD i, j;
+  uint64_t dep_names_size = 0;
 
   idata = opt_header_get_dd_entry (opt_header, IMAGE_DIRECTORY_ENTRY_EXPORT, self);
-  if (idata->Size > 0 && idata->VirtualAddress != 0)
+  if (!cfg->deps_only && idata->Size > 0 && idata->VirtualAddress != 0)
   {
     int export_section = -2;
     ied = (IMAGE_EXPORT_DIRECTORY *) MapPointer (soffs, soffs_len, idata->VirtualAddress, &export_section);
@@ -507,6 +529,11 @@ static void BuildDepTree32or64 (LOADED_IMAGE *img, BuildTreeConfig* cfg, struct 
       {
         struct DepTreeElement *dll;
         uint64_t impaddress;
+        if (cfg->deps_only)
+        {
+          AddDepName (self, &dep_names_size, soffs, soffs_len, iid[i].Name);
+          continue;
+        }
         dll = ProcessDep (cfg, soffs, soffs_len, iid[i].Name, root, self, 0);
         if (dll == NULL)
           continue;
@@ -553,6 +580,11 @@ static void BuildDepTree32or64 (LOADED_IMAGE *img, BuildTreeConfig* cfg, struct 
       {
         struct DepTreeElement *dll;
         uint64_t impaddress;
+        if (cfg->deps_only)
+        {
+          AddDepName (self, &dep_names_size, soffs, soffs_len, idd[i].DllNameRVA);
+          continue;
+        }
         dll = ProcessDep (cfg, soffs, soffs_len, idd[i].DllNameRVA, root, self, 0);
         if (dll == NULL)
           continue;
@@ -592,6 +624,9 @@ static void BuildDepTree32or64 (LOADED_IMAGE *img, BuildTreeConfig* cfg, struct 
       }
   }
 
+  if (cfg->deps_only)
+    return;
+
   idata = opt_header_get_dd_entry (opt_header, IMAGE_DIRECTORY_ENTRY_IMPORT, self);
   if (idata->Size > 0 && idata->VirtualAddress != 0)
   {
@@ -616,11 +651,11 @@ static void BuildDepTree32or64 (LOADED_IMAGE *img, BuildTreeConfig* cfg, struct 
   }
 }
 
-BOOL TryMapAndLoad (PCSTR name, PCSTR path, PLOADED_IMAGE loadedImage, int requiredMachineType)
+BOOL TryMapAndLoad (PCSTR name, PCSTR path, PLOADED_IMAGE loadedImage, int requiredMachineType, BOOL search)
 {
-    BOOL success = MyMapAndLoad (name, path, loadedImage, FALSE, TRUE);
-    if (!success && GetLastError () == ERROR_FILE_NOT_FOUND)
-        success = MyMapAndLoad (name, path, loadedImage, TRUE, TRUE);
+    BOOL success = MyMapAndLoad (name, path, loadedImage, FALSE, TRUE, search);
+    if (search && !success && GetLastError () == ERROR_FILE_NOT_FOUND)
+        success = MyMapAndLoad (name, path, loadedImage, TRUE, TRUE, TRUE);
     if (success && requiredMachineType != 0 && (int)loadedImage->FileHeader->FileHeader.Machine != requiredMachineType)
     {
         RosUnMapAndLoad (loadedImage);
@@ -717,34 +752,55 @@ int BuildDepTree (BuildTreeConfig* cfg, char *name, struct DepTreeElement *root,
   }
   else
   {
-    const struct DepTreeElement **missing_slot = NULL;
-    if (cfg->missing_cache != NULL && self->machineType != 0)
+    const struct DepTreeElement **slot = NULL;
+    const char *cached_path = NULL;
+    if (cfg->dep_cache != NULL && self->machineType != 0)
     {
       DWORD hash = HashDepKey (name, self->machineType);
-      missing_slot = &cfg->missing_cache[hash % NTLDD_MISSING_CACHE_SIZE];
-      if (*missing_slot != NULL && (*missing_slot)->machineType == self->machineType &&
-          strcmp ((*missing_slot)->module, name) == 0)
+      const struct DepTreeElement *cached;
+      slot = &cfg->dep_cache[hash % NTLDD_DEP_CACHE_SIZE];
+      cached = *slot;
+      if (cached != NULL && cached->machineType == self->machineType && strcmp (cached->module, name) == 0)
       {
-        self->flags |= DEPTREE_UNRESOLVED;
-        return 1;
+        if (cached->flags & DEPTREE_UNRESOLVED)
+        {
+          self->flags |= DEPTREE_UNRESOLVED;
+          return 1;
+        }
+        if (cfg->deps_only)
+        {
+          self->resolved_module = strdup (cached->resolved_module);
+          self->isPE32plus = cached->isPE32plus;
+          self->mapped_address = cached->mapped_address;
+          PushStack (cfg->stack, cfg->stack_len, cfg->stack_size, name);
+          self->flags |= DEPTREE_PROCESSED;
+          BuildNamedDeps (cfg, root, self, cached);
+          return 0;
+        }
+        if (cached->resolved_module != NULL && *cached->resolved_module != '\0' &&
+            TryMapAndLoad (cached->resolved_module, NULL, &loaded_image, self->machineType, FALSE))
+          cached_path = cached->resolved_module;
       }
     }
-    success = FALSE;
+    success = cached_path != NULL;
     for (i = 0; i < cfg->searchPaths->count && !success; ++i)
     {
-      success = TryMapAndLoad (name, cfg->searchPaths->path[i], &loaded_image, self->machineType);
+      success = TryMapAndLoad (name, cfg->searchPaths->path[i], &loaded_image, self->machineType, TRUE);
     }
     if (!success)
-        success = TryMapAndLoad (name, NULL, &loaded_image, self->machineType);
+        success = TryMapAndLoad (name, NULL, &loaded_image, self->machineType, TRUE);
     if (!success)
     {
       self->flags |= DEPTREE_UNRESOLVED;
-      if (missing_slot != NULL && self->module != NULL && strcmp (self->module, name) == 0)
-        *missing_slot = self;
-      return 1;
     }
-    if (self->resolved_module == NULL)
-      self->resolved_module = strdup (loaded_image.ModuleName ? loaded_image.ModuleName : name);
+    else if (self->resolved_module == NULL)
+      self->resolved_module = strdup (cached_path ? cached_path : (loaded_image.ModuleName ? loaded_image.ModuleName : name));
+    if (slot != NULL && cached_path == NULL && self->module != NULL && strcmp (self->module, name) == 0 &&
+        (!success || (!(self->flags & DEPTREE_UNRESOLVED) && self->resolved_module != NULL &&
+                      (cfg->deps_only || *self->resolved_module != '\0'))))
+      *slot = self;
+    if (!success)
+      return 1;
   }
   {
     IMAGE_OPTIONAL_HEADER32 *OptionalHeader = (IMAGE_OPTIONAL_HEADER32 *)((char *)loaded_image.FileHeader + sizeof(IMAGE_FILE_HEADER) + sizeof(DWORD));
@@ -782,6 +838,12 @@ int BuildDepTree (BuildTreeConfig* cfg, char *name, struct DepTreeElement *root,
 
   if (!cfg->on_self)
     RosUnMapAndLoad (&loaded_image);
+
+  if (cfg->deps_only)
+  {
+    BuildNamedDeps (cfg, root, self, self);
+    return 0;
+  }
 
   /* Not sure if a forwarded export warrants an import. If it doesn't, then the dll to which the export is forwarded will NOT
    * be among the dependencies of this dll and it will be necessary to do yet another ProcessDep...
