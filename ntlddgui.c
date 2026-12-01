@@ -58,6 +58,7 @@ typedef struct {
 } Document;
 
 static Document *g_doc = NULL;
+static int g_keepMultiple = 0;
 static HWND g_hwndMain = NULL;
 static HFONT g_font = NULL;
 
@@ -92,6 +93,7 @@ static HWND g_hwndExports = NULL;
 #define ID_FILE_EXIT      1002
 #define ID_VIEW_EXPANDALL 1010
 #define ID_VIEW_COLLAPSE  1011
+#define ID_VIEW_MULTIPLE  1012
 #define ID_HELP_ABOUT     1020
 
 /* ------------------------------------------------------------------ */
@@ -394,6 +396,7 @@ static int LoadDocument(const char *path)
     cfg.datarelocs = 0;
     cfg.functionrelocs = 0;
     cfg.recursive = 1;
+    cfg.multiple = g_keepMultiple;
     cfg.stack = &stack;
     cfg.stack_len = &stack_len;
     cfg.stack_size = &stack_size;
@@ -747,6 +750,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         AppendMenuA(hFile, MF_STRING, ID_FILE_EXIT, "E&xit");
         AppendMenuA(hView, MF_STRING, ID_VIEW_EXPANDALL, "Expand &All");
         AppendMenuA(hView, MF_STRING, ID_VIEW_COLLAPSE, "&Collapse All");
+        AppendMenuA(hView, MF_STRING, ID_VIEW_MULTIPLE, "&Keep Repeated Dependencies");
         AppendMenuA(hHelp, MF_STRING, ID_HELP_ABOUT, "&About");
         AppendMenuA(hMenu, MF_POPUP, (UINT_PTR)hFile, "&File");
         AppendMenuA(hMenu, MF_POPUP, (UINT_PTR)hView, "&View");
@@ -804,6 +808,17 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 }
                 RebuildVisible();
                 InvalidateRect(g_hwndTree, NULL, TRUE);
+            }
+            break;
+        case ID_VIEW_MULTIPLE:
+            g_keepMultiple = !g_keepMultiple;
+            CheckMenuItem(GetMenu(hwnd), ID_VIEW_MULTIPLE,
+                MF_BYCOMMAND | (g_keepMultiple ? MF_CHECKED : MF_UNCHECKED));
+            if (g_doc != NULL) {
+                char path[MAX_PATH];
+                strncpy(path, g_doc->filePath, MAX_PATH - 1);
+                path[MAX_PATH - 1] = '\0';
+                LoadDocument(path);
             }
             break;
         case ID_HELP_ABOUT:

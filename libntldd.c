@@ -697,7 +697,8 @@ int BuildDepTree (BuildTreeConfig* cfg, char *name, struct DepTreeElement *root,
     /* The stack is never popped, so it is the set of all modules already
      * seen in this tree. A repeated module is kept as a leaf under this
      * parent: its subtree is not expanded again, but its export data is
-     * borrowed from the original node so imports still resolve. */
+     * copied from the original node so imports still resolve and each
+     * node owns its memory (the GUI frees trees node by node). */
     for (s = 0; s < *cfg->stack_len; s++)
     {
       if ((*cfg->stack)[s] && stricmp ((*cfg->stack)[s], name) == 0)
@@ -712,8 +713,27 @@ int BuildDepTree (BuildTreeConfig* cfg, char *name, struct DepTreeElement *root,
             self->resolved_module = strdup (canonical->resolved_module);
           if (canonical->export_module != NULL)
             self->export_module = strdup (canonical->export_module);
-          self->exports_len = canonical->exports_len;
-          self->exports = canonical->exports;
+          if (canonical->exports != NULL && canonical->exports_len > 0)
+          {
+            uint64_t e;
+            self->exports = (struct ExportTableItem *)
+                malloc (sizeof (struct ExportTableItem) * (size_t) canonical->exports_len);
+            if (self->exports != NULL)
+            {
+              memset (self->exports, 0,
+                  sizeof (struct ExportTableItem) * (size_t) canonical->exports_len);
+              self->exports_len = canonical->exports_len;
+              for (e = 0; e < canonical->exports_len; e++)
+              {
+                self->exports[e] = canonical->exports[e];
+                if (canonical->exports[e].name != NULL)
+                  self->exports[e].name = strdup (canonical->exports[e].name);
+                if (canonical->exports[e].forward_str != NULL)
+                  self->exports[e].forward_str = strdup (canonical->exports[e].forward_str);
+                self->exports[e].forward = NULL;
+              }
+            }
+          }
           self->flags |= (canonical->flags & DEPTREE_UNRESOLVED);
         }
         self->flags |= DEPTREE_PROCESSED;
