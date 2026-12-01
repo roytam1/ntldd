@@ -394,6 +394,7 @@ Try `ntldd --help' for more information\n", argv[i]);
   if (!skip && files_start > 0)
   {
     int multiple;
+    const struct DepTreeElement **missing_cache;
     struct DepTreeElement root;
     files_count = argc - files_start;
     sp.count += files_count;
@@ -408,6 +409,7 @@ Try `ntldd --help' for more information\n", argv[i]);
       sp.path[sp.count - files_count + i] = strdup(buff);
     }
     multiple = files_start + 1 < argc;
+    missing_cache = (const struct DepTreeElement **) calloc (NTLDD_MISSING_CACHE_SIZE, sizeof (*missing_cache));
     memset (&root, 0, sizeof (struct DepTreeElement));
     for (i = files_start; i < argc; i++)
     {
@@ -424,6 +426,7 @@ Try `ntldd --help' for more information\n", argv[i]);
       cfg.datarelocs = datarelocs;
       cfg.recursive = recursive;
       cfg.multiple = keep_multiple;
+      cfg.missing_cache = missing_cache;
       cfg.functionrelocs = functionrelocs;
       cfg.stack = &stack;
       cfg.stack_len = &stack_len;
@@ -431,6 +434,7 @@ Try `ntldd --help' for more information\n", argv[i]);
       cfg.searchPaths = &sp;
       BuildDepTree (&cfg, argv[i], &root, child);
     }
+    free (missing_cache);
     ClearDepStatus (&root, DEPTREE_VISITED | DEPTREE_PROCESSED);
     for (i = files_start; i < argc; i++)
     {
