@@ -52,7 +52,7 @@ PIMAGE_NT_HEADERS RosRtlImageNtHeader(void *data)
 }
 
 BOOL WINAPI MyMapAndLoad(PCSTR pszImageName, PCSTR pszDllPath, PLOADED_IMAGE pLoadedImage,
-                       BOOL bDotDll, BOOL bReadOnly)
+                         BOOL bDotDll, BOOL bReadOnly, BOOL bSearch)
 {
     static DWORD winver = 0;
     static DWORD isWin32s = FALSE;
@@ -85,6 +85,7 @@ TryAgain:
                         NULL, OPEN_EXISTING, 0, NULL);
     if (hFile == INVALID_HANDLE_VALUE)
     {
+      if (!bSearch) goto Error;
         if (!iPathLen) {
 SearchAgain:
             iPathLen = SearchPathA(pszTestDLLPath, pszOpenImageName, bDotDll ? ".DLL" : ".EXE",
@@ -616,11 +617,11 @@ static void BuildDepTree32or64 (LOADED_IMAGE *img, BuildTreeConfig* cfg, struct 
   }
 }
 
-BOOL TryMapAndLoad (PCSTR name, PCSTR path, PLOADED_IMAGE loadedImage, int requiredMachineType)
+BOOL TryMapAndLoad (PCSTR name, PCSTR path, PLOADED_IMAGE loadedImage, int requiredMachineType, BOOL search)
 {
-    BOOL success = MyMapAndLoad (name, path, loadedImage, FALSE, TRUE);
-    if (!success && GetLastError () == ERROR_FILE_NOT_FOUND)
-        success = MyMapAndLoad (name, path, loadedImage, TRUE, TRUE);
+    BOOL success = MyMapAndLoad (name, path, loadedImage, FALSE, TRUE, search);
+    if (search && !success && GetLastError () == ERROR_FILE_NOT_FOUND)
+        success = MyMapAndLoad (name, path, loadedImage, TRUE, TRUE, TRUE);
     if (success && requiredMachineType != 0 && (int)loadedImage->FileHeader->FileHeader.Machine != requiredMachineType)
     {
         RosUnMapAndLoad (loadedImage);
@@ -717,34 +718,44 @@ int BuildDepTree (BuildTreeConfig* cfg, char *name, struct DepTreeElement *root,
   }
   else
   {
-    const struct DepTreeElement **missing_slot = NULL;
-    if (cfg->missing_cache != NULL && self->machineType != 0)
+    const struct DepTreeElement **slot = NULL;
+    const char *cached_path = NULL;
+    if (cfg->dep_cache != NULL && self->machineType != 0)
     {
       DWORD hash = HashDepKey (name, self->machineType);
-      missing_slot = &cfg->missing_cache[hash % NTLDD_MISSING_CACHE_SIZE];
-      if (*missing_slot != NULL && (*missing_slot)->machineType == self->machineType &&
-          strcmp ((*missing_slot)->module, name) == 0)
+      const struct DepTreeElement *cached;
+      slot = &cfg->dep_cache[hash % NTLDD_DEP_CACHE_SIZE];
+      cached = *slot;
+      if (cached != NULL && cached->machineType == self->machineType && strcmp (cached->module, name) == 0)
       {
-        self->flags |= DEPTREE_UNRESOLVED;
-        return 1;
+        if (cached->flags & DEPTREE_UNRESOLVED)
+        {
+          self->flags |= DEPTREE_UNRESOLVED;
+          return 1;
+        }
+        if (cached->resolved_module != NULL && *cached->resolved_module != '\0' &&
+            TryMapAndLoad (cached->resolved_module, NULL, &loaded_image, self->machineType, FALSE))
+          cached_path = cached->resolved_module;
       }
     }
-    success = FALSE;
+    success = cached_path != NULL;
     for (i = 0; i < cfg->searchPaths->count && !success; ++i)
     {
-      success = TryMapAndLoad (name, cfg->searchPaths->path[i], &loaded_image, self->machineType);
+      success = TryMapAndLoad (name, cfg->searchPaths->path[i], &loaded_image, self->machineType, TRUE);
     }
     if (!success)
-        success = TryMapAndLoad (name, NULL, &loaded_image, self->machineType);
+        success = TryMapAndLoad (name, NULL, &loaded_image, self->machineType, TRUE);
     if (!success)
     {
       self->flags |= DEPTREE_UNRESOLVED;
-      if (missing_slot != NULL && self->module != NULL && strcmp (self->module, name) == 0)
-        *missing_slot = self;
-      return 1;
     }
-    if (self->resolved_module == NULL)
-      self->resolved_module = strdup (loaded_image.ModuleName ? loaded_image.ModuleName : name);
+    else if (self->resolved_module == NULL)
+      self->resolved_module = strdup (cached_path ? cached_path : (loaded_image.ModuleName ? loaded_image.ModuleName : name));
+    if (slot != NULL && cached_path == NULL && self->module != NULL && strcmp (self->module, name) == 0 &&
+        (!success || (!(self->flags & DEPTREE_UNRESOLVED) && self->resolved_module != NULL && *self->resolved_module != '\0')))
+      *slot = self;
+    if (!success)
+      return 1;
   }
   {
     IMAGE_OPTIONAL_HEADER32 *OptionalHeader = (IMAGE_OPTIONAL_HEADER32 *)((char *)loaded_image.FileHeader + sizeof(IMAGE_FILE_HEADER) + sizeof(DWORD));
