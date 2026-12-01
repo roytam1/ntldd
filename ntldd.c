@@ -427,6 +427,7 @@ Try `ntldd --help' for more information\n", argv[i]);
       cfg.recursive = recursive;
       cfg.multiple = keep_multiple;
       cfg.dep_cache = dep_cache;
+      cfg.deps_only = !list_imports && !list_exports && !def_output;
       cfg.functionrelocs = functionrelocs;
       cfg.stack = &stack;
       cfg.stack_len = &stack_len;

@@ -186,6 +186,8 @@ struct DepTreeElement
   struct ExportTableItem *exports;
   int machineType;
   int isPE32plus;
+  char **dep_names;
+  uint64_t dep_names_len;
 };
 
 #define DEPTREE_VISITED    0x00000001
@@ -217,6 +219,7 @@ typedef struct BuildTreeConfig_t
     uint64_t *stack_size;
     SearchPaths* searchPaths;
     const struct DepTreeElement **dep_cache;
+    int deps_only;
 } BuildTreeConfig;
 
 int BuildDepTree (BuildTreeConfig* cfg, char *name, struct DepTreeElement *root, struct DepTreeElement *self);
