@@ -629,6 +629,20 @@ BOOL TryMapAndLoad (PCSTR name, PCSTR path, PLOADED_IMAGE loadedImage, int requi
     return success;
 }
 
+/* FNV-1a hash */
+static DWORD HashDepKey (const char *name, WORD machineType)
+{
+  const unsigned char *cursor = (const unsigned char *) name;
+  const DWORD prime = 16777619u;
+  DWORD hash = 2166136261u;
+
+  hash = (hash ^ (machineType & 0xff)) * prime;
+  hash = (hash ^ (machineType >> 8)) * prime;
+  for (; *cursor; cursor++)
+    hash = (hash ^ *cursor) * prime;
+  return hash;
+}
+
 int BuildDepTree (BuildTreeConfig* cfg, char *name, struct DepTreeElement *root, struct DepTreeElement *self)
 {
   LOADED_IMAGE loaded_image;
@@ -703,6 +717,18 @@ int BuildDepTree (BuildTreeConfig* cfg, char *name, struct DepTreeElement *root,
   }
   else
   {
+    const struct DepTreeElement **missing_slot = NULL;
+    if (cfg->missing_cache != NULL && self->machineType != 0)
+    {
+      DWORD hash = HashDepKey (name, self->machineType);
+      missing_slot = &cfg->missing_cache[hash % NTLDD_MISSING_CACHE_SIZE];
+      if (*missing_slot != NULL && (*missing_slot)->machineType == self->machineType &&
+          strcmp ((*missing_slot)->module, name) == 0)
+      {
+        self->flags |= DEPTREE_UNRESOLVED;
+        return 1;
+      }
+    }
     success = FALSE;
     for (i = 0; i < cfg->searchPaths->count && !success; ++i)
     {
@@ -713,6 +739,8 @@ int BuildDepTree (BuildTreeConfig* cfg, char *name, struct DepTreeElement *root,
     if (!success)
     {
       self->flags |= DEPTREE_UNRESOLVED;
+      if (missing_slot != NULL && self->module != NULL && strcmp (self->module, name) == 0)
+        *missing_slot = self;
       return 1;
     }
     if (self->resolved_module == NULL)
