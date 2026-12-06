@@ -48,6 +48,11 @@ MSDN Magazine articles
 #define VAL_UI64(x) x ## ULL
 #endif
 
+#ifdef __CYGWIN__
+#include <sys/cygwin.h>
+#define stricmp strcasecmp
+#endif
+
 typedef BOOL (WINAPI *tW64P)(HANDLE, PBOOL);
 typedef BOOL (WINAPI *tFSDisable)(PVOID*);
 typedef BOOL (WINAPI *tFSRevert)(PVOID);
@@ -142,6 +147,17 @@ OPTIONS:\n\
 Use -- option to pass filenames that start with `--' or `-'\n\
 For bug reporting instructions, please see:\n\
 <somewhere>.", argv0);
+}
+
+static char *native_path(char *path, char buffer[MAX_PATH])
+{
+#ifdef __CYGWIN__
+  if (cygwin_conv_path(CCP_POSIX_TO_WIN_A | CCP_RELATIVE, path, buffer, MAX_PATH) == 0)
+    return buffer;
+#else
+  (void) buffer;
+#endif
+  return path;
 }
 
 char* mybasename(char* path)
@@ -347,6 +363,7 @@ int main (int argc, char **argv)
           add_dirs++;
       sep = strchr(add_dirs, ';');
       do {
+        char native[MAX_PATH];
         if (sep)
             *sep = '\0';
         sp.count++;
@@ -357,7 +374,7 @@ int main (int argc, char **argv)
           if (p)
             *p = '\0';
         }
-        sp.path[sp.count - 1] = strdup(add_dirs);
+        sp.path[sp.count - 1] = strdup(native_path(add_dirs, native));
         add_dirs = sep + 1;
         if (!sep)
             break;
@@ -401,9 +418,9 @@ Try `ntldd --help' for more information\n", argv[i]);
     sp.path = (char**) realloc(sp.path, sp.count * sizeof(char*));
     for (i = 0; i < files_count; ++i)
     {
-      char *p, buff[MAX_PATH];
+      char *p, buff[MAX_PATH], native[MAX_PATH];
       memset(buff, 0, MAX_PATH);
-      GetFullPathNameA(argv[files_start+i], MAX_PATH, buff, &p);
+      GetFullPathNameA(native_path(argv[files_start+i], native), MAX_PATH, buff, &p);
       *p = '\0';
 
       sp.path[sp.count - files_count + i] = strdup(buff);
@@ -413,6 +430,7 @@ Try `ntldd --help' for more information\n", argv[i]);
     memset (&root, 0, sizeof (struct DepTreeElement));
     for (i = files_start; i < argc; i++)
     {
+      char native[MAX_PATH];
       char **stack = NULL;
       uint64_t stack_len = 0;
       uint64_t stack_size = 0;
@@ -433,7 +451,7 @@ Try `ntldd --help' for more information\n", argv[i]);
       cfg.stack_len = &stack_len;
       cfg.stack_size = &stack_size;
       cfg.searchPaths = &sp;
-      BuildDepTree (&cfg, argv[i], &root, child);
+      BuildDepTree (&cfg, native_path(argv[i], native), &root, child);
     }
     free (dep_cache);
     ClearDepStatus (&root, DEPTREE_VISITED | DEPTREE_PROCESSED);

@@ -36,6 +36,10 @@ MSDN Magazine articles
 
 extern FILE *fp; // in ntldd.c
 
+#ifdef __CYGWIN__
+#define stricmp strcasecmp
+#endif
+
 /* imagehlp functions from ReactOS */
 PIMAGE_NT_HEADERS RosRtlImageNtHeader(void *data)
 {
